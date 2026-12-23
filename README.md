@@ -1,15 +1,38 @@
 # Okuma Reader Improved
 
-A fast, self-hosted manga and comic reader frontend built on the look and paper-effect foundation of
-[DrMint/Okuma-Reader](https://github.com/DrMint/Okuma-Reader). It turns a single-title book reader into
-a complete reading workspace: multi-source search and browsing, a categorized library, updates,
-history, reading progress, accounts, and a configurable reader with double-page spreads, continuous
-scroll, touch gestures, zoom, and realistic book effects.
+A self-hosted manga and comic reader built on the look and paper-effect foundation of
+[DrMint/Okuma-Reader](https://github.com/DrMint/Okuma-Reader). It is a complete full-stack
+application: a dependency-free browser client, a Node.js backend with SQLite accounts and reading
+state, and a Docker Compose stack that runs the [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server)
+source engine behind a filtering egress proxy.
 
-The client is plain vanilla JavaScript (ES modules), CSS, and static assets — no build step, no
-framework, and no third-party runtime requests.
+- **Read** across manga sources in single-page, double-page, right-to-left, left-to-right, or
+  continuous-scroll mode with realistic paper and lighting effects.
+- **Find** titles across all enabled sources in parallel, group duplicates, and preview chapters
+  beside the results.
+- **Organize** a library with categories, filters, sorts, chapter bookmarks, read marks, reading
+  history, and update tracking.
+- **Deploy** with Docker Compose; the backend serves the frontend, API, auth, SQLite storage, and
+  network-isolated source engine.
 
 ![Okuma Browse view](docs/screenshots/browse.webp)
+
+## Quick start (Docker Compose)
+
+```sh
+git clone https://github.com/musikowskipawel/Okuma-Reader-Improved.git
+cd Okuma-Reader-Improved
+cp .env.example .env
+# Edit .env: set PUBLIC_ORIGIN=https://your-domain.example and EGRESS_DENY=your-domain.example
+sudo chown -R 1000:1000 data   # Linux/macOS only; not needed on Docker Desktop
+docker compose up -d
+curl -s http://127.0.0.1:4320/okuma/api/health
+# -> {"ok":true,"sources":12}  (wait a minute on the first cold start)
+```
+
+Then put HTTPS in front using `examples/Caddyfile.snippet` or `examples/nginx-okuma.conf`
+(proxy `/okuma/*` to `127.0.0.1:4320` without stripping the prefix). Full details and admin
+account setup are in [Deployment](#deployment).
 
 ## Screenshots
 
@@ -24,20 +47,24 @@ framework, and no third-party runtime requests.
 > Screenshots are from the live public deployment in guest mode. Manga covers and pages belong to
 > their respective creators and rights holders.
 
-## What it does
+## Architecture
 
-Okuma is the browser client for a server-backed manga reader:
+```mermaid
+flowchart LR
+    Browser["Browser SPA<br/>public/"] -->|"HTTPS /okuma"| Proxy["Reverse proxy<br/>Caddy / nginx"]
+    Proxy -->|"127.0.0.1:4320"| Web["Node backend<br/>server/"]
+    Web --> DB[("SQLite<br/>data/app/okuma.db")]
+    Web -->|"GraphQL"| Suwayomi["Suwayomi Server<br/>extensions + sources"]
+    Suwayomi -->|"internal network<br/>HTTP proxy :3128"| Egress["Filtering egress proxy<br/>server/egress.mjs"]
+    Egress -->|"public IPv4 only<br/>80/443/8080/8443"| Sources["Manga websites"]
+```
 
-- **Find** titles across multiple manga sources at once, with grouped duplicates and a source picker.
-- **Read** in single-page, double-page, right-to-left, left-to-right, or continuous-scroll mode.
-- **Track** reading progress, read chapters, bookmarks, history, and library updates.
-- **Organize** titles with categories, filters, and sorting.
-- **Personalize** with dark/light themes, per-title reading modes, page sizing, and book realism effects.
-- **Share access safely** with individual accounts, guest browsing, and admin account tools.
-
-The frontend talks to an Okuma API under a relative `api/` path. The API server, database, and source
-engine (Suwayomi) are deployed alongside these static files and are not part of this repository; see
-[Backend expectations](#backend-expectations).
+- `public/` is served by the Node backend from `server/index.mjs`. There is no build step.
+- `server/` owns authentication, sessions, SQLite state, API routes, caching, and the egress proxy.
+- `suwayomi` runs the Mihon/keiyoushi extensions that fetch catalogues, chapters, and page images.
+- Suwayomi has no gateway and no direct internet route; it can only reach the filtering proxy in
+  the `web` container. The proxy rejects private/reserved IPs, non-public addresses, and configured
+  own domains.
 
 ## Features
 
@@ -176,8 +203,139 @@ improvements.
 - Light/dark themes via CSS custom properties.
 - Skip link, visible focus rings, semantic headings, ARIA labels/roles, live regions for toasts and
   loading state, pressed-state attributes on toggles, and reduced-motion support.
-- All icons, fonts, textures, and UI assets are local; there are no external scripts, fonts, or
-  trackers in the frontend.
+- All frontend icons, fonts, textures, and UI assets are local; there are no external scripts,
+  fonts, or trackers.
+
+### Backend
+
+`server/` is a small Node.js backend using only Node built-ins (Node 24+, because it uses the built-in
+`node:sqlite` module):
+
+- **`server/index.mjs`** — HTTP server on port 4320, static file loader with ETag/cache headers and a
+  strict CSP, JSON API routes, origin + `x-okuma` write protection, session handling, guest/admin
+  access rules, rate limits, and startup/bootstrap tasks.
+- **`server/auth.mjs`** — scrypt password hashing, constant-time password verification, hashed
+  session tokens with 60-day expiry, per-IP/account login throttling, and password change/session
+  revocation.
+- **`server/db.mjs`** — SQLite schema (users, sessions, manga/chapter cache, categories, library,
+  progress, history) with WAL mode, foreign keys, and prepared statements.
+- **`server/service.mjs`** — manga/chapter caching with stale-while-revalidate behavior and cached
+  fallback when a source is down, library/category/history/update/progress/bookmark operations,
+  resume-position logic, background 6-hour library refresh, and explicit-content filtering.
+- **`server/suwayomi.mjs`** — GraphQL client for Suwayomi, extension install/update/uninstall
+  bootstrap for the configured source list, caching and request coalescing, and friendly error
+  messages.
+- **`server/egress.mjs`** — HTTP/HTTPS forward proxy used only by Suwayomi. It allows public IPv4
+  destinations on ports 80/443/8080/8443, blocks private/reserved ranges and configured own domains,
+  and rejects direct connections from anything except the engine subnet.
+- **`server/user.mjs`** — CLI account helper for creating users/admins or resetting a password from
+  standard input.
+
+## Deployment
+
+### Docker Compose (recommended)
+
+Requirements: Docker Engine with Compose v2, a domain with HTTPS via a reverse proxy, and outbound
+internet from the Docker host.
+
+1. Copy `.env.example` to `.env` and edit:
+
+   ```dotenv
+   PUBLIC_ORIGIN=https://manga.example.com
+   EGRESS_DENY=manga.example.com,www.manga.example.com
+   ```
+
+   `PUBLIC_ORIGIN` is the exact browser origin (scheme + host, no path). Keep `BASE_PATH=/okuma` or
+   use another subpath; the reverse proxy must use the same prefix.
+
+2. On Linux/macOS, make the data directories writable by the container UID/GID (default
+   `1000:1000`):
+
+   ```sh
+   sudo chown -R 1000:1000 data
+   ```
+
+   `web` runs as `${OKUMA_UID:-1000}:${OKUMA_GID:-1000}`; `suwayomi` runs as `1000:1000`. If you change
+   `OKUMA_UID`/`OKUMA_GID`, chown `data/app` accordingly and keep `data/suwayomi` at `1000:1000`.
+
+3. Start the stack:
+
+   ```sh
+   docker compose up -d
+   ```
+
+4. Wait for Suwayomi to install/load the source extensions, then check:
+
+   ```sh
+   curl -s http://127.0.0.1:4320/okuma/api/health
+   ```
+
+   Expected: `{"ok":true,"sources":12}`. A cold start may take a minute; the server keeps retrying
+   the bootstrap automatically.
+
+5. Put HTTPS in front with `examples/Caddyfile.snippet` or `examples/nginx-okuma.conf`. Proxy to
+   `127.0.0.1:4320` **without stripping** `/okuma`; keep port 4320 bound to loopback only. The
+   session cookie is `__Secure-okuma`, so production login requires HTTPS.
+
+6. Create an admin account (registration via the UI creates normal, non-admin users):
+
+   ```sh
+   docker exec -i okuma-web node server/user.mjs add admin --admin
+   ```
+
+   Type the password on standard input and press Enter. Then sign in at
+   `https://manga.example.com/okuma/`.
+
+### Running without Docker
+
+Node 24+ is required. Start Suwayomi Server separately, then run the backend from the repository root
+with environment variables:
+
+```sh
+export BASE_PATH=/okuma
+export PUBLIC_ORIGIN=https://manga.example.com
+export DATA_DIR=./data/app
+export SUWAYOMI_URL=http://127.0.0.1:4567
+export EGRESS=off   # unless you configure ENGINE_SUBNET/proxy isolation yourself
+node server/index.mjs
+```
+
+The server serves `public/` at `BASE_PATH`, exposes the API under `${BASE_PATH}/api/`, and creates
+the SQLite database in `DATA_DIR` on first start. If you run Suwayomi with its own proxy settings,
+leave `EGRESS` enabled and set `ENGINE_SUBNET` to the Suwayomi network so only engine connections
+are accepted by the proxy.
+
+## Configuration reference
+
+| Variable | Purpose |
+|---|---|
+| `PUBLIC_ORIGIN` | Exact public browser origin; required for CORS/origin checks and cookies. |
+| `BASE_PATH` | Subpath mount for the frontend and API (default `/okuma`; `/` is not supported). |
+| `DATA_DIR` | Directory containing `okuma.db` (container: `/data`). |
+| `SUWAYOMI_URL` | Suwayomi GraphQL endpoint (compose default: `http://suwayomi:4567`). |
+| `EGRESS_DENY` | Comma-separated own hostnames the egress proxy must resolve and block. |
+| `ENGINE_SUBNET` / `OKUMA_ENGINE_SUBNET` | Internal Docker subnet used to recognize engine proxy traffic. |
+| `PORT` | Node listener port (default `4320`; compose keeps the internal port at 4320). |
+| `OKUMA_BIND` / `OKUMA_PORT` | Host loopback address and port published by Compose. |
+| `OKUMA_UID` / `OKUMA_GID` | UID/GID for the `web` container (default `1000:1000`). |
+| `TZ` | Timezone for logs and Suwayomi. |
+| `EXTRA_ORIGINS` | Optional comma-separated additional allowed origins for tunnel testing. |
+| `EGRESS` | Set to `off` to disable the built-in filtering proxy (non-Docker development only). |
+
+## Data and backups
+
+- `data/app/okuma.db` stores accounts, sessions, library, progress, history, categories, and the
+  shared manga/chapter cache.
+- `data/suwayomi/` stores Suwayomi's database, extensions, settings, and caches.
+- Both directories are gitignored; the repo starts with empty data directories.
+- Back up with services stopped (copying an active SQLite WAL database without its sidecars can be
+  inconsistent):
+
+  ```sh
+  docker compose stop
+  tar -czf okuma-backup-$(date +%F).tgz data
+  docker compose start
+  ```
 
 ## New in this version
 
@@ -193,50 +351,41 @@ Compared with the original single-library Okuma-Reader, this repository adds:
 - Reader upgrades: continuous-scroll progress tracking, wide-spread auto-splitting, per-title reading
   modes, zoom/pan/pinch, swipe and page-relative tap zones, quiet UI, keyboard shortcuts, retryable
   page loading, and progress-aware side pages.
-- Responsive mobile navigation and touch-friendly reader controls.
+- A complete Node.js backend, SQLite schema, Suwayomi integration, filtering egress proxy, Docker
+  Compose deployment, and reverse-proxy examples.
 
 ## Repository layout
 
 | Path | Description |
 |---|---|
-| `index.html` | App shell: navigation, main view, reader root, toast, script entry |
-| `js/app.js` | Hash router, auth/session flow, guest mode, login/register UI, navigation shell |
-| `js/lib.js` | DOM helper, icons, API client, toasts, shared state, settings persistence, helpers |
-| `js/find.js` | Multi-source search, source chips, grouping, browse view, preview controller |
-| `js/title.js` | Shared title preview/full page and chapter list/actions |
-| `js/shelves.js` | Library, updates, history, and settings/admin views |
-| `js/reader.js` | Reader modes, layout, effects, input, zoom, progress, and chapter navigation |
-| `css/app.css` | App theme, layout, components, responsive rules, auth/settings styles |
-| `css/reader.css` | Reader stage, bars, effects, strip mode, and mobile reader rules |
-| `img/` | Covers placeholder, side pages, paper/lighting/specular textures, and reader icons |
-| `fonts/` | Bundled Quicksand variable font subsets |
+| `public/index.html` | App shell: navigation, main view, reader root, toast, script entry |
+| `public/js/app.js` | Hash router, auth/session flow, guest mode, login/register UI, navigation shell |
+| `public/js/lib.js` | DOM helper, icons, API client, toasts, shared state, settings persistence |
+| `public/js/find.js` | Multi-source search, source chips, grouping, browse view, preview controller |
+| `public/js/title.js` | Shared title preview/full page and chapter list/actions |
+| `public/js/shelves.js` | Library, updates, history, and settings/admin views |
+| `public/js/reader.js` | Reader modes, layout, effects, input, zoom, progress, chapter navigation |
+| `public/css/app.css` | App theme, layout, components, responsive rules, auth/settings styles |
+| `public/css/reader.css` | Reader stage, bars, effects, strip mode, mobile reader rules |
+| `server/index.mjs` | Node HTTP server, static delivery, API routes, sessions, rate limits |
+| `server/auth.mjs` | Password hashing, session tokens, login throttling |
+| `server/db.mjs` | SQLite schema and query helpers |
+| `server/service.mjs` | Library, search cache, chapters, progress, updates, history |
+| `server/suwayomi.mjs` | Suwayomi GraphQL client and extension bootstrap |
+| `server/egress.mjs` | Filtering outbound proxy for the source engine |
+| `server/user.mjs` | CLI user/password helper |
+| `compose.yml` | `web` + `suwayomi` stack with isolated internal network |
+| `.env.example` | Deployment configuration template |
+| `examples/` | Caddy and nginx reverse-proxy snippets |
+| `data/` | Local runtime data (gitignored; `.gitkeep` only in repo) |
 | `docs/screenshots/` | Screenshots used in this README |
-
-## Backend expectations
-
-This repository contains only the frontend (`public/` assets of the Okuma deployment). To run it,
-serve these files from an HTTP(S) origin that also provides the companion Okuma API under the same
-path prefix:
-
-- API calls are relative: `api/me`, `api/login`, `api/library`, `api/list`, `api/manga/:id`,
-  `api/chapter/:id`, `api/img/cover/:id`, `api/img/page/:chapter/:page`, etc.
-- State-changing requests use the `x-okuma: 1` header and expect the session cookie to match the
-  configured public origin.
-- Covers and pages are proxied by the server from the source engine; the frontend never talks to
-  manga sites directly.
-- The app is normally mounted at a subpath such as `/okuma/` (set the server's base path to match);
-  keep the reverse-proxy path aligned and do not strip the prefix.
-
-The companion server handles the database, authentication, Suwayomi integration, caching, and source
-extensions. Without that backend the page can load, but sign-in, search, browsing, and images will
-fail with network errors.
 
 ## Credits and license
 
 - Reader look, paper effects, textures, and original reader concept: [DrMint/Okuma-Reader](https://github.com/DrMint/Okuma-Reader) (MIT).
-  The upstream license is preserved in [`LICENSE-okuma-reader.txt`](LICENSE-okuma-reader.txt).
+  The upstream license is preserved in [`public/LICENSE-okuma-reader.txt`](public/LICENSE-okuma-reader.txt).
 - Source runtime: [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) with extensions from
   [keiyoushi](https://github.com/keiyoushi/extensions).
-- UI font: Quicksand (bundled in `fonts/`).
+- UI font: Quicksand (bundled in `public/fonts/`).
 - Manga covers and page images shown in screenshots and served at runtime are the property of their
   respective authors and publishers.

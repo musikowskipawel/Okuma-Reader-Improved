@@ -1,0 +1,75 @@
+name: okuma
+
+services:
+  web:
+    container_name: okuma-web
+    image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
+    user: "${OKUMA_UID:-1000}:${OKUMA_GID:-1000}"
+    working_dir: /app
+    command: ["node", "--disable-warning=ExperimentalWarning", "server/index.mjs"]
+    init: true
+    environment:
+      BASE_PATH: ${BASE_PATH:-/okuma}
+      # Exact browser origin (scheme + host, no path), e.g. https://manga.example.com
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN in .env}
+      DATA_DIR: /data
+      SUWAYOMI_URL: http://suwayomi:4567
+      # Empty in normal use. Set only while testing over an SSH tunnel.
+      EXTRA_ORIGINS: ${OKUMA_TEST_ORIGIN:-}
+      ENGINE_SUBNET: ${OKUMA_ENGINE_SUBNET:-10.213.47.0/24}
+      # Comma-separated hostnames the filtering proxy must never fetch.
+      # Put your own public domain(s) here so the engine cannot loop back to this site.
+      EGRESS_DENY: ${EGRESS_DENY:-}
+      TZ: ${TZ:-Europe/Warsaw}
+    volumes:
+      - ./:/app:ro
+      - ./data/app:/data
+    # Loopback only: reverse proxy is the single way in from the network.
+    ports:
+      - "${OKUMA_BIND:-127.0.0.1}:${OKUMA_PORT:-4320}:4320"
+    networks: [internal, egress]
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    pids_limit: 128
+    cpus: 1.5
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+
+  suwayomi:
+    container_name: okuma-suwayomi
+    image: ghcr.io/suwayomi/suwayomi-server:v2.4.2373@sha256:7e25953e143c890417d1e69426281c6e8e470cca208b1cbdca684e8236c2bb13
+    environment:
+      TZ: ${TZ:-Europe/Warsaw}
+      EXTENSION_STORES: '["https://github.com/keiyoushi/extensions/raw/repo/index.pb"]'
+      WEB_UI_ENABLED: "false"
+      FLARESOLVERR_ENABLED: "false"
+      # No route to the internet except through the filtering proxy in "web".
+      JAVA_TOOL_OPTIONS: >-
+        -Xmx900m -XX:+UseSerialGC
+        -Dhttp.proxyHost=web -Dhttp.proxyPort=3128
+        -Dhttps.proxyHost=web -Dhttps.proxyPort=3128
+        -Dhttp.nonProxyHosts=localhost|127.*
+    volumes:
+      - ./data/suwayomi:/home/suwayomi/.local/share/Tachidesk
+    networks: [internal]
+    depends_on: [web]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    pids_limit: 512
+    cpus: 2
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+
+networks:
+  # No way out and no address on the server itself: the engine can only talk to "web".
+  internal:
+    internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }
+    ipam:
+      config:
+        - subnet: ${OKUMA_ENGINE_SUBNET:-10.213.47.0/24}
+  egress: {}

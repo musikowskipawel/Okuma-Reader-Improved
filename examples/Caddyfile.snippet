@@ -1,0 +1,9 @@
+# Caddy example. Caddy obtains HTTPS certificates automatically.
+# Keep the /okuma prefix: the app is mounted at BASE_PATH and expects the prefix.
+manga.example.com {
+	handle /okuma/* {
+		reverse_proxy 127.0.0.1:4320
+	}
+	@okumaRoot path /okuma
+	redir @okumaRoot /okuma/ 308
+}

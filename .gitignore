@@ -1,0 +1,13 @@
+# Local configuration and runtime data
+.env
+node_modules/
+
+/data/app/*
+!/data/app/.gitkeep
+/data/suwayomi/*
+!/data/suwayomi/.gitkeep
+
+# SQLite sidecars, logs and temporary files
+*.db-wal
+*.db-shm
+*.log
