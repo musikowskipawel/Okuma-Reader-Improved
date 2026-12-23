@@ -192,6 +192,10 @@ improvements.
 - Reading progress is saved after a short debounce and flushed immediately on completion, tab hide,
   or view teardown using `keepalive`.
 - Per-title mode and reader preferences persist across sessions.
+- Transient page failures (for example source HTTP 429 rate limits) are retried automatically with
+  backoff in both paged and continuous modes; prefetching is sequential and pauses after a failed
+  prefetch so rate-limited sources are not hit with request bursts. Manual **Try again** remains for
+  persistent failures.
 - Nearby pages are preloaded, failed pages can be retried, and distant cached images are evicted to
   keep memory bounded.
 - Every view cleans up listeners, observers, timers, and pending network work when navigating away.

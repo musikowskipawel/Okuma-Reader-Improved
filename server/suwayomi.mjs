@@ -105,6 +105,6 @@ export function createSuwayomi(base) {
     details: (id) => gql(`mutation($i:Int!){fetchManga(input:{id:$i}){manga{${MANGA}}}}`, { i: id }).then((d) => d.fetchManga.manga),
     chapters: (id) => gql(`mutation($i:Int!){fetchChapters(input:{mangaId:$i}){chapters{${CHAPTER}}}}`, { i: id }).then((d) => d.fetchChapters.chapters),
     pages: (id) => pagesCache(id, () => gql('mutation($i:Int!){fetchChapterPages(input:{chapterId:$i}){pages}}', { i: id }, 60_000).then((d) => d.fetchChapterPages.pages)),
-    image: (path, signal) => fetch(base + path, { signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]) }),
+    image: (path, signal) => fetch(base + path, { signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]) }),
   };
 }

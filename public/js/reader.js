@@ -73,10 +73,45 @@ export async function readerView(root, id, exit, onReady) {
     const first = n - ((n - start) % 2);
     return first + 1 < ch.pages && !wide(first + 1) ? [first, first + 1] : [first];
   }
-  const loadImg = (n) => new Promise((ok, no) => { const i = new Image(); i.decoding = 'async'; i.onload = () => { sizes[n] = { w: i.naturalWidth, h: i.naturalHeight }; ok(i); }; i.onerror = () => no(new Error('page')); i.src = src(n) + (retries[n] ? `?r=${retries[n]}` : ''); });
   const retries = {};
   const cache = new Map();
+  const RETRY_DELAYS = [700, 1600, 3200];
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const loadImg = async (n) => {
+    let last;
+    for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
+      if (attempt) await wait(RETRY_DELAYS[attempt - 1]);
+      if (!alive) throw new Error('page');
+      try {
+        return await new Promise((ok, no) => {
+          const i = new Image();
+          i.decoding = 'async';
+          i.onload = () => { sizes[n] = { w: i.naturalWidth, h: i.naturalHeight }; ok(i); };
+          i.onerror = () => no(new Error('page'));
+          const r = retries[n] || 0;
+          i.src = src(n) + (attempt || r ? `?r=${r}-${attempt}` : '');
+        });
+      } catch (e) { last = e; }
+    }
+    throw last;
+  };
   const image = (n) => { if (!cache.has(n)) { const p = loadImg(n); p.catch(() => cache.delete(n)); cache.set(n, p); } return cache.get(n); };
+  let preloadRun = 0, preloadPaused = 0;
+  // Sources often rate-limit image bursts (HTTP 429). Prefetch gently and stop on the first failure.
+  function preload(pages) {
+    const run = ++preloadRun;
+    if (Date.now() < preloadPaused) return;
+    const todo = [];
+    const add = (n) => { if (n >= 0 && n < ch.pages && !todo.includes(n) && !pages.includes(n)) todo.push(n); };
+    add(pages.at(-1) + 1); add(pages.at(-1) + 2); add(pages[0] - 1);
+    (async () => {
+      for (const n of todo) {
+        await wait(350);
+        if (!alive || run !== preloadRun) return;
+        try { await image(n); } catch { preloadPaused = Date.now() + 15_000; return; }
+      }
+    })();
+  }
 
   async function show() {
     const my = ++token;
@@ -117,7 +152,7 @@ export async function readerView(root, id, exit, onReady) {
     book.replaceChildren(...order, ...['paper', 'fold', 'lighting', 'specular'].map((c) => h('div', { class: 'fx ' + c })));
     layout(pages);
     update(pages); record(pages.at(-1));
-    for (const d of [1, 2, 3, 4, 5, -1, -2]) { const n = pages.at(-1) + d; if (n >= 0 && n < ch.pages) image(n).catch(() => {}); }
+    preload(pages);
     for (const k of cache.keys()) if (Math.abs(k - page) > 14) cache.delete(k);
   }
 
@@ -167,8 +202,19 @@ export async function readerView(root, id, exit, onReady) {
     const slots = Array.from({ length: ch.pages }, (_, n) => {
       const img = h('img', { alt: `Page ${n + 1}`, loading: Math.abs(n - page) < 3 ? 'eager' : 'lazy', decoding: 'async' });
       const slot = h('div', { class: 'slot' }, img); slot.n = n;
-      img.onload = () => { img.classList.add('ok'); if (n === ch.pages - 1) finish(); sizes[n] = { w: img.naturalWidth, h: img.naturalHeight }; slot.querySelector('.retry')?.remove(); };
-      img.onerror = () => { slot.querySelector('.retry') || slot.append(h('button', { class: 'btn retry', onclick: (e) => { e.stopPropagation(); retries[n] = (retries[n] || 0) + 1; e.target.remove(); img.src = `${src(n)}?r=${retries[n]}`; } }, 'Page did not load. Try again')); };
+      let tries = 0;
+      const showRetry = () => {
+        slot.querySelector('.retry') || slot.append(h('button', { class: 'btn retry', onclick: (e) => { e.stopPropagation(); tries = 0; retries[n] = (retries[n] || 0) + 1; e.target.remove(); img.src = `${src(n)}?r=${retries[n]}`; } }, 'Page did not load. Try again'));
+      };
+      img.onload = () => { tries = 0; img.classList.add('ok'); if (n === ch.pages - 1) finish(); sizes[n] = { w: img.naturalWidth, h: img.naturalHeight }; slot.querySelector('.retry')?.remove(); };
+      img.onerror = () => {
+        if (!alive) return;
+        if (tries < 2) {
+          tries++;
+          retries[n] = (retries[n] || 0) + 1;
+          setTimeout(() => { if (alive && !img.classList.contains('ok')) img.src = `${src(n)}?r=${retries[n]}`; }, 700 * tries);
+        } else showRetry();
+      };
       img.src = src(n);
       return slot;
     });
